@@ -7,3 +7,9 @@ dist/
 *.log
 .DS_Store
 coverage/
+
+# Local SQLite database
+data/
+*.db
+*.db-shm
+*.db-wal
