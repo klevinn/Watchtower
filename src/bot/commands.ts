@@ -1,5 +1,4 @@
-
-import { SlashCommandBuilder } from "discord.js";
+import { ChannelType, SlashCommandBuilder } from "discord.js";
 
 export const commands = [
     new SlashCommandBuilder()
@@ -15,9 +14,29 @@ export const commands = [
         .setDescription("View available Watchtower commands"),
 
     new SlashCommandBuilder()
+        .setName("notifications")
+        .setDescription("Configure website change notifications")
+        .addSubcommand((subcommand) =>
+            subcommand
+                .setName("set")
+                .setDescription("Choose this server's notification channel")
+                .addChannelOption((option) =>
+                    option
+                        .setName("channel")
+                        .setDescription("A server text channel")
+                        .addChannelTypes(ChannelType.GuildText)
+                        .setRequired(true)
+                )
+        )
+        .addSubcommand((subcommand) =>
+            subcommand
+                .setName("show")
+                .setDescription("Show the configured notification channel")
+        ),
+
+    new SlashCommandBuilder()
         .setName("watch")
         .setDescription("Manage monitored websites")
-
         .addSubcommand((subcommand) =>
             subcommand
                 .setName("add")
@@ -33,16 +52,13 @@ export const commands = [
                         .setName("selector")
                         .setDescription("Optional CSS selector to monitor")
                         .setMaxLength(500)
-                        .setRequired(false)
                 )
         )
-
         .addSubcommand((subcommand) =>
             subcommand
                 .setName("list")
                 .setDescription("List registered websites")
         )
-
         .addSubcommand((subcommand) =>
             subcommand
                 .setName("remove")
@@ -55,7 +71,6 @@ export const commands = [
                         .setRequired(true)
                 )
         )
-
         .addSubcommand((subcommand) =>
             subcommand
                 .setName("pause")
@@ -68,7 +83,6 @@ export const commands = [
                         .setRequired(true)
                 )
         )
-
         .addSubcommand((subcommand) =>
             subcommand
                 .setName("resume")
@@ -77,6 +91,18 @@ export const commands = [
                     option
                         .setName("id")
                         .setDescription("The watch ID to resume")
+                        .setMinValue(1)
+                        .setRequired(true)
+                )
+        )
+        .addSubcommand((subcommand) =>
+            subcommand
+                .setName("check")
+                .setDescription("Check a website immediately")
+                .addIntegerOption((option) =>
+                    option
+                        .setName("id")
+                        .setDescription("The watch ID to check")
                         .setMinValue(1)
                         .setRequired(true)
                 )

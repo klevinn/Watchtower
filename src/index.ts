@@ -1,7 +1,7 @@
-
 import {
     EmbedBuilder,
-    Events
+    Events,
+    PermissionFlagsBits
 } from "discord.js";
 
 import { client } from "./bot/client.js";
@@ -16,6 +16,17 @@ import {
     resumeWatch
 } from "./monitoring/watch-service.js";
 
+import {
+    setNotificationChannel,
+    getNotificationChannel
+} from "./monitoring/settings-service.js";
+
+import {
+    startMonitoringScheduler
+} from "./monitoring/scheduler.js";
+
+let scheduler: ReturnType<typeof startMonitoringScheduler> | undefined;
+
 client.once(Events.ClientReady, (readyClient) => {
     logger.info(
         {
@@ -24,207 +35,283 @@ client.once(Events.ClientReady, (readyClient) => {
         },
         "Watchtower is online"
     );
+
+    scheduler = startMonitoringScheduler(client);
 });
 
 client.on(Events.InteractionCreate, async (interaction) => {
-    if (!interaction.isChatInputCommand()) {
-        return;
-    }
+    if (!interaction.isChatInputCommand()) return;
 
     try {
-        switch (interaction.commandName) {
-            case "ping": {
-                await interaction.reply({
-                    content: `Pong! 🏓\nWebSocket latency: ${client.ws.ping}ms`
-                });
-                break;
+        if (interaction.commandName === "ping") {
+            await interaction.reply({
+                content: `Pong! 🏓\nWebSocket latency: ${client.ws.ping}ms`
+            });
+            return;
+        }
+
+        if (interaction.commandName === "about") {
+            await interaction.reply({
+                content:
+                    "**Watchtower** monitors public webpages for meaningful changes and sends notifications to a channel configured by each server."
+            });
+            return;
+        }
+
+        if (interaction.commandName === "help") {
+            await interaction.reply({
+                content:
+                    "**Watchtower Commands**\n\n" +
+                    "`/ping` — Check responsiveness.\n" +
+                    "`/about` — Learn what Watchtower does.\n" +
+                    "`/help` — Show commands.\n" +
+                    "`/notifications set` — Configure the notification channel.\n" +
+                    "`/notifications show` — Show the current channel.\n" +
+                    "`/watch add` — Register a website.\n" +
+                    "`/watch list` — List websites.\n" +
+                    "`/watch check` — Check a website now.\n" +
+                    "`/watch remove` — Remove a website.\n" +
+                    "`/watch pause` and `/watch resume` — Control monitoring."
+            });
+            return;
+        }
+
+        if (!interaction.guildId) {
+            await interaction.reply({
+                content: "This command can only be used inside a server.",
+                ephemeral: true
+            });
+            return;
+        }
+
+        const guildId = interaction.guildId;
+        const subcommand = interaction.options.getSubcommand();
+
+        await interaction.deferReply({ ephemeral: true });
+
+        if (interaction.commandName === "notifications") {
+            if (subcommand === "set") {
+                if (
+                    !interaction.memberPermissions?.has(
+                        PermissionFlagsBits.ManageGuild
+                    )
+                ) {
+                    await interaction.editReply(
+                        "You need the Manage Server permission to change notification settings."
+                    );
+                    return;
+                }
+
+                const selectedChannel = interaction.options.getChannel("channel", true);
+
+                const channel = await interaction.guild!.channels.fetch(
+                    selectedChannel.id
+                );
+
+                if (!channel || channel.type !== 0) {
+                    await interaction.editReply(
+                        "Please choose a server text channel that can receive messages."
+                    );
+                    return;
+                }
+
+                const permissions = channel.permissionsFor(client.user!);
+
+                if (
+                    !permissions?.has([
+                        PermissionFlagsBits.ViewChannel,
+                        PermissionFlagsBits.SendMessages,
+                        PermissionFlagsBits.EmbedLinks
+                    ])
+                ) {
+                    await interaction.editReply(
+                        "I need View Channel, Send Messages and Embed Links permissions in that channel."
+                    );
+                    return;
+                }
+
+                await setNotificationChannel(guildId, channel.id);
+
+                await interaction.editReply(
+                    `Notifications will be sent to <#${channel.id}>.`
+                );
+                return;
             }
 
-            case "about": {
-                await interaction.reply({
-                    content:
-                        "**Watchtower** is a website monitoring bot.\n\n" +
-                        "It detects meaningful changes on public webpages " +
-                        "and notifies your Discord server."
-                });
-                break;
+            const channelId = await getNotificationChannel(guildId);
+
+            await interaction.editReply(
+                channelId
+                    ? `The notification channel is <#${channelId}>.`
+                    : "No notification channel is configured. A server manager can run `/notifications set`."
+            );
+
+            return;
+        }
+
+        if (interaction.commandName !== "watch") {
+            await interaction.editReply("Unknown command.");
+            return;
+        }
+
+        switch (subcommand) {
+            case "add": {
+                const url = interaction.options.getString("url", true);
+                const selector = interaction.options.getString("selector");
+
+                const result = await addWatch(
+                    guildId,
+                    url,
+                    selector ?? undefined
+                );
+
+                if (!result.success) {
+                    const messages = {
+                        invalid_url:
+                            "Please provide a valid public HTTP or HTTPS URL.",
+                        invalid_selector:
+                            "Your CSS selector is too long. Maximum length is 500 characters.",
+                        duplicate:
+                            "This website and selector combination is already registered in this server."
+                    };
+
+                    await interaction.editReply(messages[result.reason]);
+                    return;
+                }
+
+                await interaction.editReply(
+                    `**Website registered successfully!**\n\n` +
+                    `ID: \`${result.watchId}\`\n` +
+                    `URL: ${result.url}\n` +
+                    `Selector: ${selector?.trim() || "Entire webpage"}\n` +
+                    `Status: Active\n\n` +
+                    `The first check will establish a baseline. Changes will be checked hourly.`
+                );
+
+                return;
             }
 
-            case "help": {
-                await interaction.reply({
-                    content:
-                        "**Watchtower Commands**\n\n" +
-                        "`/ping` — Check whether Watchtower is responsive.\n" +
-                        "`/about` — Learn what Watchtower does.\n" +
-                        "`/help` — Display this help message.\n" +
-                        "`/watch add` — Register a website.\n" +
-                        "`/watch list` — List registered websites.\n" +
-                        "`/watch remove` — Remove a registered website.\n" +
-                        "`/watch pause` — Pause a website.\n" +
-                        "`/watch resume` — Resume a website."
-                });
-                break;
-            }
+            case "list": {
+                const registered = await listWatches(guildId);
 
-            case "watch": {
-                if (!interaction.guildId) {
-                    await interaction.reply({
-                        content: "This command can only be used inside a server.",
-                        ephemeral: true
+                if (!registered.length) {
+                    await interaction.editReply(
+                        "There are currently no registered websites in this server."
+                    );
+                    return;
+                }
+
+                const shown = registered.slice(0, 25);
+
+                const embed = new EmbedBuilder()
+                    .setTitle("Registered Websites")
+                    .setDescription(
+                        `Showing ${shown.length} of ${registered.length} registered watches.`
+                    )
+                    .setColor(0x3498db)
+                    .addFields(
+                        shown.map((watch) => ({
+                            name: `Watch #${watch.id} · ${watch.status}`,
+                            value:
+                                `**URL:** ${watch.url}\n` +
+                                `**Target:** ${watch.selector ?? "Entire webpage"}`,
+                            inline: false
+                        }))
+                    );
+
+                if (registered.length > 25) {
+                    embed.setFooter({
+                        text: "Only the first 25 watches are displayed."
                     });
-                    break;
                 }
 
-                const subcommand = interaction.options.getSubcommand();
-
-                await interaction.deferReply({ ephemeral: true });
-
-                switch (subcommand) {
-                    case "add": {
-                        const url = interaction.options.getString("url", true);
-                        const selector = interaction.options.getString("selector");
-
-                        const result = await addWatch(
-                            interaction.guildId,
-                            url,
-                            selector ?? undefined
-                        );
-
-                        if (!result.success) {
-                            const messages = {
-                                invalid_url:
-                                    "Please provide a valid public HTTP or HTTPS URL.",
-                                invalid_selector:
-                                    "Your CSS selector is too long. Maximum length is 500 characters.",
-                                duplicate:
-                                    "This website and selector combination is already registered in this server."
-                            };
-
-                            await interaction.editReply(messages[result.reason]);
-                            break;
-                        }
-
-                        await interaction.editReply(
-                            `**Website registered successfully!**\n\n` +
-                            `ID: \`${result.watchId}\`\n` +
-                            `URL: ${result.url}\n` +
-                            `Selector: ${selector?.trim() || "Entire webpage"}\n` +
-                            `Status: Active\n\n` +
-                            "Monitoring will begin when the collection engine is implemented."
-                        );
-
-                        break;
-                    }
-
-                    case "list": {
-                        const registeredWatches = await listWatches(
-                            interaction.guildId
-                        );
-
-                        if (registeredWatches.length === 0) {
-                            await interaction.editReply(
-                                "There are currently no registered websites in this server."
-                            );
-                            break;
-                        }
-
-                        const displayedWatches = registeredWatches.slice(0, 25);
-
-                        const embed = new EmbedBuilder()
-                            .setTitle("Registered Websites")
-                            .setDescription(
-                                `Showing ${displayedWatches.length} of ${registeredWatches.length} registered watches.`
-                            )
-                            .setColor(0x3498db)
-                            .addFields(
-                                displayedWatches.map((watch) => ({
-                                    name: `Watch #${watch.id} · ${watch.status}`,
-                                    value:
-                                        `**URL:** ${watch.url}\n` +
-                                        `**Target:** ${watch.selector ?? "Entire webpage"}`,
-                                    inline: false
-                                }))
-                            );
-
-                        if (registeredWatches.length > 25) {
-                            embed.setFooter({
-                                text: "Only the first 25 watches are displayed."
-                            });
-                        }
-
-                        await interaction.editReply({
-                            embeds: [embed]
-                        });
-
-                        break;
-                    }
-
-                    case "remove": {
-                        const watchId = interaction.options.getInteger("id", true);
-
-                        const removed = await removeWatch(
-                            interaction.guildId,
-                            watchId
-                        );
-
-                        await interaction.editReply(
-                            removed
-                                ? `Successfully removed watch \`#${watchId}\`.`
-                                : "Watch not found in this server. Check the ID and try again."
-                        );
-
-                        break;
-                    }
-
-                    case "pause":
-                    case "resume": {
-                        const watchId = interaction.options.getInteger("id", true);
-
-                        const result =
-                            subcommand === "pause"
-                                ? await pauseWatch(interaction.guildId, watchId)
-                                : await resumeWatch(interaction.guildId, watchId);
-
-                        if (!result.success) {
-                            const messages = {
-                                not_found:
-                                    "Watch not found in this server. Check the ID and try again.",
-                                already_in_status:
-                                    subcommand === "pause"
-                                        ? "This watch is already paused."
-                                        : "This watch is already active."
-                            };
-
-                            await interaction.editReply(messages[result.reason]);
-                            break;
-                        }
-
-                        await interaction.editReply(
-                            subcommand === "pause"
-                                ? `Successfully paused watch \`#${watchId}\`.`
-                                : `Successfully resumed watch \`#${watchId}\`.`
-                        );
-
-                        break;
-                    }
-                }
-
-                break;
+                await interaction.editReply({ embeds: [embed] });
+                return;
             }
 
-            default: {
-                await interaction.reply({
-                    content: "Unknown command.",
-                    ephemeral: true
-                });
+            case "remove": {
+                const id = interaction.options.getInteger("id", true);
+                const removed = await removeWatch(guildId, id);
+
+                await interaction.editReply(
+                    removed
+                        ? `Successfully removed watch \`#${id}\`.`
+                        : "Watch not found in this server. Check the ID and try again."
+                );
+
+                return;
+            }
+
+            case "pause":
+            case "resume": {
+                const id = interaction.options.getInteger("id", true);
+
+                const result = subcommand === "pause"
+                    ? await pauseWatch(guildId, id)
+                    : await resumeWatch(guildId, id);
+
+                if (!result.success) {
+                    await interaction.editReply(
+                        result.reason === "not_found"
+                            ? "Watch not found in this server."
+                            : `This watch is already ${subcommand === "pause" ? "paused" : "active"}.`
+                    );
+                    return;
+                }
+
+                await interaction.editReply(
+                    subcommand === "pause"
+                        ? `Paused watch \`#${id}\`.`
+                        : `Resumed watch \`#${id}\`. It will be checked on the next scheduled cycle.`
+                );
+
+                return;
+            }
+
+            case "check": {
+                const id = interaction.options.getInteger("id", true);
+                const result = await scheduler?.checkWatch(id, guildId);
+
+                if (
+                    !result ||
+                    result.status === "not_found_or_paused"
+                ) {
+                    await interaction.editReply(
+                        "Watch not found in this server, or it is paused."
+                    );
+                    return;
+                }
+
+                if (result.status === "failed") {
+                    await interaction.editReply(
+                        "The check failed. Your previous snapshot was retained, and the error was logged."
+                    );
+                    return;
+                }
+
+                if (result.status === "already_running") {
+                    await interaction.editReply(
+                        "This watch is already being checked."
+                    );
+                    return;
+                }
+
+                const statusMessages = {
+                    baseline_created:
+                        "Initial baseline created. No notification was sent.",
+                    unchanged:
+                        "The monitored content has not changed.",
+                    changed:
+                        "A change was detected. Its notification has been queued for delivery."
+                };
+
+                await interaction.editReply(statusMessages[result.status]);
+                return;
             }
         }
     } catch (error) {
         logger.error(
-            {
-                error,
-                command: interaction.commandName
-            },
+            { error, command: interaction.commandName },
             "Failed to handle slash command"
         );
 
@@ -254,5 +341,15 @@ async function startBot(): Promise<void> {
         process.exitCode = 1;
     }
 }
+
+process.once("SIGINT", () => {
+    scheduler?.stop();
+    client.destroy();
+});
+
+process.once("SIGTERM", () => {
+    scheduler?.stop();
+    client.destroy();
+});
 
 void startBot();

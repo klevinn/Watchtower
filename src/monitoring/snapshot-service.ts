@@ -1,22 +1,17 @@
 import { eq } from "drizzle-orm";
 import type { BetterSQLite3Database } from "drizzle-orm/better-sqlite3";
-
 import { db } from "../database/client.js";
 import * as schema from "../database/schema.js";
-import { snapshots, watches } from "../database/schema.js";
-
+import { notificationOutbox, snapshots, watches } from "../database/schema.js";
 import { normaliseContent } from "../detection/normaliser.js";
 import { hashContent } from "../detection/hashing.js";
 import { compareContent } from "../detection/comparison.js";
-
 import type { CollectionResult } from "./collection-service.js";
 import type { ChangeDetectionResult } from "../detection/types.js";
 
 type SnapshotDatabase = BetterSQLite3Database<typeof schema>;
 
-export function createSnapshotService(
-    database: SnapshotDatabase
-) {
+export function createSnapshotService(database: SnapshotDatabase) {
     function processCollection(
         watchId: number,
         collection: CollectionResult
@@ -26,16 +21,14 @@ export function createSnapshotService(
 
         return database.transaction((transaction) => {
             const watch = transaction
-                .select({ id: watches.id })
+                .select()
                 .from(watches)
                 .where(eq(watches.id, watchId))
                 .limit(1)
                 .get();
 
             if (!watch) {
-                throw new Error(
-                    `Cannot save snapshot: watch ${watchId} does not exist`
-                );
+                throw new Error(`Cannot save snapshot: watch ${watchId} does not exist`);
             }
 
             const previous = transaction
@@ -46,16 +39,13 @@ export function createSnapshotService(
                 .get();
 
             if (!previous) {
-                transaction
-                    .insert(snapshots)
-                    .values({
-                        watchId,
-                        content,
-                        contentHash,
-                        finalUrl: collection.finalUrl,
-                        fetchedAt: collection.fetchedAt
-                    })
-                    .run();
+                transaction.insert(snapshots).values({
+                    watchId,
+                    content,
+                    contentHash,
+                    finalUrl: collection.finalUrl,
+                    fetchedAt: collection.fetchedAt
+                }).run();
 
                 return {
                     status: "baseline_created",
@@ -65,8 +55,7 @@ export function createSnapshotService(
             }
 
             if (previous.contentHash === contentHash) {
-                transaction
-                    .update(snapshots)
+                transaction.update(snapshots)
                     .set({
                         finalUrl: collection.finalUrl,
                         fetchedAt: collection.fetchedAt
@@ -81,13 +70,9 @@ export function createSnapshotService(
                 };
             }
 
-            const diff = compareContent(
-                previous.content,
-                content
-            );
+            const diff = compareContent(previous.content, content);
 
-            transaction
-                .update(snapshots)
+            transaction.update(snapshots)
                 .set({
                     content,
                     contentHash,
@@ -96,6 +81,19 @@ export function createSnapshotService(
                 })
                 .where(eq(snapshots.watchId, watchId))
                 .run();
+
+            transaction.insert(notificationOutbox).values({
+                watchId,
+                guildId: watch.guildId,
+                url: watch.url,
+                selector: watch.selector,
+                previousHash: previous.contentHash,
+                currentHash: contentHash,
+                diffJson: JSON.stringify(diff),
+                createdAt: collection.fetchedAt,
+                attempts: 0,
+                nextAttemptAt: collection.fetchedAt
+            }).run();
 
             return {
                 status: "changed",
@@ -124,8 +122,5 @@ export function createSnapshotService(
 
 const productionSnapshotService = createSnapshotService(db);
 
-export const processCollection =
-    productionSnapshotService.processCollection;
-
-export const getSnapshot =
-    productionSnapshotService.getSnapshot;
+export const processCollection = productionSnapshotService.processCollection;
+export const getSnapshot = productionSnapshotService.getSnapshot;

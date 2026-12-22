@@ -1,15 +1,12 @@
 import { mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
-
 import Database from "better-sqlite3";
 import { drizzle } from "drizzle-orm/better-sqlite3";
-
 import { env } from "../config/env.js";
 import { logger } from "../config/logger.js";
 import * as schema from "./schema.js";
 
 const databasePath = resolve(env.DATABASE_PATH);
-
 mkdirSync(dirname(databasePath), { recursive: true });
 
 const sqlite = new Database(databasePath);
@@ -24,8 +21,7 @@ sqlite.exec(`
         guild_id TEXT NOT NULL,
         url TEXT NOT NULL,
         selector TEXT,
-        status TEXT NOT NULL DEFAULT 'active'
-            CHECK (status IN ('active', 'paused')),
+        status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'paused')),
         created_at INTEGER NOT NULL
     );
 
@@ -38,13 +34,40 @@ sqlite.exec(`
         content_hash TEXT NOT NULL,
         final_url TEXT NOT NULL,
         fetched_at INTEGER NOT NULL,
-        FOREIGN KEY (watch_id)
-            REFERENCES watches(id)
-            ON DELETE CASCADE
+        FOREIGN KEY (watch_id) REFERENCES watches(id) ON DELETE CASCADE
     );
 
     CREATE INDEX IF NOT EXISTS snapshots_fetched_at_idx
         ON snapshots (fetched_at);
+
+    CREATE TABLE IF NOT EXISTS guild_settings (
+        guild_id TEXT PRIMARY KEY,
+        notification_channel_id TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS notification_outbox (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        watch_id INTEGER NOT NULL,
+        guild_id TEXT NOT NULL,
+        url TEXT NOT NULL,
+        selector TEXT,
+        previous_hash TEXT NOT NULL,
+        current_hash TEXT NOT NULL,
+        diff_json TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        next_attempt_at INTEGER NOT NULL,
+        delivered_at INTEGER,
+        last_error TEXT,
+        FOREIGN KEY (watch_id) REFERENCES watches(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS notification_outbox_pending_idx
+        ON notification_outbox (delivered_at, next_attempt_at);
+
+    CREATE INDEX IF NOT EXISTS notification_outbox_guild_idx
+        ON notification_outbox (guild_id);
 `);
 
 export const db = drizzle(sqlite, { schema });
@@ -54,7 +77,4 @@ export function closeDatabase(): void {
     logger.info("Database connection closed");
 }
 
-logger.info(
-    { databasePath },
-    "Database initialised successfully"
-);
+logger.info({ databasePath }, "Database initialised successfully");
