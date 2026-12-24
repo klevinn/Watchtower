@@ -1,3 +1,4 @@
+
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 
@@ -10,14 +11,100 @@ export class UrlSecurityError extends Error {
 
 export type ResolvedAddress = {
     address: string;
-    family: number;
+    family: 4 | 6;
 };
 
-function normaliseHostname(hostname: string): string {
-    return hostname
+type IPv4Range = {
+    prefix: number[];
+    bits: number;
+};
+
+const BLOCKED_IPV4_RANGES: IPv4Range[] = [
+    { prefix: [0], bits: 8 },
+    { prefix: [10], bits: 8 },
+    { prefix: [100, 64], bits: 10 },
+    { prefix: [127], bits: 8 },
+    { prefix: [169, 254], bits: 16 },
+    { prefix: [172, 16], bits: 12 },
+    { prefix: [192, 0, 0], bits: 24 },
+    { prefix: [192, 0, 2], bits: 24 },
+    { prefix: [192, 88, 99], bits: 24 },
+    { prefix: [192, 168], bits: 16 },
+    { prefix: [198, 18], bits: 15 },
+    { prefix: [198, 51, 100], bits: 24 },
+    { prefix: [203, 0, 113], bits: 24 },
+    { prefix: [224], bits: 4 },
+    { prefix: [240], bits: 4 }
+];
+
+type IPv6Range = {
+    prefix: bigint;
+    bits: number;
+};
+
+function ipv6Range(address: string, bits: number): IPv6Range {
+    return {
+        prefix: parseIPv6(address),
+        bits
+    };
+}
+
+// Only these IPv6 ranges are accepted as public destinations.
+// The special-purpose ranges below are deliberately blocked.
+const BLOCKED_IPV6_RANGES: IPv6Range[] = [
+    // IPv6 protocol assignments and special-purpose ranges.
+    ipv6Range("2001:db8::", 32),
+
+    // ORCHID / special-purpose address space.
+    ipv6Range("2001:10::", 28),
+
+    // 6to4 transition addresses.
+    ipv6Range("2002::", 16),
+
+    // IPv6 documentation range.
+    ipv6Range("3fff::", 20)
+];
+
+const IPV6_GLOBAL_UNICAST = ipv6Range("2000::", 3);
+
+function normaliseAddress(address: string): string {
+    return address
+        .trim()
         .toLowerCase()
         .replace(/^\[/, "")
-        .replace(/\]$/, "");
+        .replace(/\]$/, "")
+        .split("%")[0] ?? "";
+}
+
+function matchesIPv4Range(
+    address: number[],
+    range: IPv4Range
+): boolean {
+    let remainingBits = range.bits;
+
+    for (let index = 0; index < range.prefix.length; index += 1) {
+        const addressByte = address[index];
+        const prefixByte = range.prefix[index];
+
+        if (addressByte === undefined || prefixByte === undefined) {
+            return false;
+        }
+
+        const bitsToCompare = Math.min(remainingBits, 8);
+        const mask = (0xff << (8 - bitsToCompare)) & 0xff;
+
+        if ((addressByte & mask) !== (prefixByte & mask)) {
+            return false;
+        }
+
+        remainingBits -= bitsToCompare;
+
+        if (remainingBits <= 0) {
+            return true;
+        }
+    }
+
+    return remainingBits <= 0;
 }
 
 function isPublicIPv4(address: string): boolean {
@@ -35,61 +122,124 @@ function isPublicIPv4(address: string): boolean {
         return false;
     }
 
-    const [a, b, c] = parts as [
-        number,
-        number,
-        number,
-        number
-    ];
-
-    return !(
-        a === 0 ||
-        a === 10 ||
-        a === 127 ||
-        a >= 224 ||
-        (a === 100 && b >= 64 && b <= 127) ||
-        (a === 169 && b === 254) ||
-        (a === 172 && b >= 16 && b <= 31) ||
-        (a === 192 && b === 0) ||
-        (a === 192 && b === 168) ||
-        (a === 198 && (b === 18 || b === 19)) ||
-        (a === 198 && b === 51 && c === 100) ||
-        (a === 203 && b === 0 && c === 113)
+    return !BLOCKED_IPV4_RANGES.some((range) =>
+        matchesIPv4Range(parts, range)
     );
 }
 
-function isPublicIPv6(address: string): boolean {
-    const value = address
-        .toLowerCase()
-        .split("%")[0] ?? "";
+function parseIPv6(address: string): bigint {
+    let value = normaliseAddress(address);
 
-    // Only accept global unicast addresses in 2000::/3.
-    if (!/^[23]/.test(value)) {
-        return false;
+    if (value.includes(".")) {
+        const lastColon = value.lastIndexOf(":");
+
+        if (lastColon === -1) {
+            throw new UrlSecurityError("Invalid IPv6 address");
+        }
+
+        const ipv4 = value.slice(lastColon + 1);
+        const parts = ipv4.split(".").map(Number);
+
+        if (
+            parts.length !== 4 ||
+            parts.some(
+                (part) =>
+                    !Number.isInteger(part) ||
+                    part < 0 ||
+                    part > 255
+            )
+        ) {
+            throw new UrlSecurityError("Invalid IPv6 address");
+        }
+
+        const first = ((parts[0]! << 8) | parts[1]!)
+            .toString(16);
+        const second = ((parts[2]! << 8) | parts[3]!)
+            .toString(16);
+
+        value = `${value.slice(0, lastColon)}:${first}:${second}`;
     }
 
-    // Reject known special-purpose ranges.
+    const halves = value.split("::");
+
+    if (halves.length > 2) {
+        throw new UrlSecurityError("Invalid IPv6 address");
+    }
+
+    const left = halves[0]
+        ? halves[0].split(":")
+        : [];
+
+    const right = halves.length === 2 && halves[1]
+        ? halves[1].split(":")
+        : [];
+
+    const missingGroups = 8 - left.length - right.length;
+
     if (
-        value.startsWith("2001:db8:") ||
-        value.startsWith("2001:10:") ||
-        value.startsWith("2002:")
+        (halves.length === 1 && missingGroups !== 0) ||
+        (halves.length === 2 && missingGroups < 1)
     ) {
+        throw new UrlSecurityError("Invalid IPv6 address");
+    }
+
+    const groups = [
+        ...left,
+        ...Array<string>(missingGroups).fill("0"),
+        ...right
+    ];
+
+    if (
+        groups.length !== 8 ||
+        groups.some((group) => !/^[0-9a-f]{1,4}$/.test(group))
+    ) {
+        throw new UrlSecurityError("Invalid IPv6 address");
+    }
+
+    return groups.reduce(
+        (result, group) =>
+            (result << 16n) | BigInt(`0x${group}`),
+        0n
+    );
+}
+
+function matchesIPv6Range(
+    address: bigint,
+    range: IPv6Range
+): boolean {
+    const shift = 128n - BigInt(range.bits);
+
+    return (address >> shift) === (range.prefix >> shift);
+}
+
+function isPublicIPv6(address: string): boolean {
+    let numericAddress: bigint;
+
+    try {
+        numericAddress = parseIPv6(address);
+    } catch {
         return false;
     }
 
-    return true;
+    if (!matchesIPv6Range(numericAddress, IPV6_GLOBAL_UNICAST)) {
+        return false;
+    }
+
+    return !BLOCKED_IPV6_RANGES.some((range) =>
+        matchesIPv6Range(numericAddress, range)
+    );
 }
 
 export function isPublicAddress(address: string): boolean {
-    const normalisedAddress = normaliseHostname(address);
-    const family = isIP(normalisedAddress);
+    const normalised = normaliseAddress(address);
+    const family = isIP(normalised);
 
     if (family === 4) {
-        return isPublicIPv4(normalisedAddress);
+        return isPublicIPv4(normalised);
     }
 
     if (family === 6) {
-        return isPublicIPv6(normalisedAddress);
+        return isPublicIPv6(normalised);
     }
 
     return false;
@@ -119,7 +269,7 @@ export function validateHttpUrl(input: string): URL {
         );
     }
 
-    const hostname = normaliseHostname(url.hostname);
+    const hostname = normaliseAddress(url.hostname);
 
     if (
         !hostname ||
@@ -138,42 +288,34 @@ export function validateHttpUrl(input: string): URL {
         );
     }
 
-    // URL fragments are not sent in HTTP requests.
     url.hash = "";
 
     return url;
 }
 
-/**
- * Resolves a hostname and validates every returned address.
- *
- * Returning the validated addresses allows the HTTP collector
- * to pin its connection to these addresses instead of resolving
- * the hostname again during the request.
- */
 export async function resolvePublicDestination(
     url: URL
 ): Promise<ResolvedAddress[]> {
-    const hostname = normaliseHostname(url.hostname);
+    const hostname = normaliseAddress(url.hostname);
     const family = isIP(hostname);
 
-    // IP literals do not require DNS resolution.
-    if (family !== 0) {
+    if (family === 4 || family === 6) {
         if (!isPublicAddress(hostname)) {
             throw new UrlSecurityError(
                 "The destination IP address is not public"
             );
         }
 
-        return [
-            {
-                address: hostname,
-                family
-            }
-        ];
+        return [{
+            address: hostname,
+            family
+        }];
     }
 
-    let addresses: ResolvedAddress[];
+    let addresses: Array<{
+        address: string;
+        family: number;
+    }>;
 
     try {
         addresses = await lookup(hostname, {
@@ -189,7 +331,9 @@ export async function resolvePublicDestination(
     if (
         addresses.length === 0 ||
         addresses.some(
-            ({ address }) => !isPublicAddress(address)
+            ({ address, family: addressFamily }) =>
+                !isPublicAddress(address) ||
+                (addressFamily !== 4 && addressFamily !== 6)
         )
     ) {
         throw new UrlSecurityError(
@@ -197,13 +341,12 @@ export async function resolvePublicDestination(
         );
     }
 
-    return addresses;
+    return addresses.map(({ address, family: addressFamily }) => ({
+        address,
+        family: addressFamily as 4 | 6
+    }));
 }
 
-/**
- * Retained as a simple validation helper for any other code
- * that only needs to check a destination.
- */
 export async function assertPublicDestination(
     url: URL
 ): Promise<void> {
