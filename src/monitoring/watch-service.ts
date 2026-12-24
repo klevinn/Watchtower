@@ -10,6 +10,9 @@ import { db } from "../database/client.js";
 import * as schema from "../database/schema.js";
 import { watches } from "../database/schema.js";
 import { logger } from "../config/logger.js";
+import {
+    validateHttpUrl
+} from "../collectors/http/url-security.js";
 
 type WatchDatabase = BetterSQLite3Database<typeof schema>;
 
@@ -26,27 +29,7 @@ export type WatchStatusResult =
 
 function validateUrl(input: string): URL | null {
     try {
-        const url = new URL(input.trim());
-
-        if (url.protocol !== "http:" && url.protocol !== "https:") {
-            return null;
-        }
-
-        if (url.username || url.password) {
-            return null;
-        }
-
-        const hostname = url.hostname.toLowerCase();
-
-        if (
-            hostname === "localhost" ||
-            hostname.endsWith(".localhost") ||
-            hostname.endsWith(".local")
-        ) {
-            return null;
-        }
-
-        return url;
+        return validateHttpUrl(input);
     } catch {
         return null;
     }

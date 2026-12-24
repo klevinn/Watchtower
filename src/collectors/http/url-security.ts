@@ -1,11 +1,23 @@
-import { isIP } from "node:net";
 import { lookup } from "node:dns/promises";
+import { isIP } from "node:net";
 
 export class UrlSecurityError extends Error {
     constructor(message: string) {
         super(message);
         this.name = "UrlSecurityError";
     }
+}
+
+export type ResolvedAddress = {
+    address: string;
+    family: number;
+};
+
+function normaliseHostname(hostname: string): string {
+    return hostname
+        .toLowerCase()
+        .replace(/^\[/, "")
+        .replace(/\]$/, "");
 }
 
 function isPublicIPv4(address: string): boolean {
@@ -23,7 +35,12 @@ function isPublicIPv4(address: string): boolean {
         return false;
     }
 
-    const [a, b, c] = parts as [number, number, number, number];
+    const [a, b, c] = parts as [
+        number,
+        number,
+        number,
+        number
+    ];
 
     return !(
         a === 0 ||
@@ -42,14 +59,16 @@ function isPublicIPv4(address: string): boolean {
 }
 
 function isPublicIPv6(address: string): boolean {
-    const value = address.toLowerCase().split("%")[0] ?? "";
+    const value = address
+        .toLowerCase()
+        .split("%")[0] ?? "";
 
     // Only accept global unicast addresses in 2000::/3.
     if (!/^[23]/.test(value)) {
         return false;
     }
 
-    // Documentation and special-purpose ranges.
+    // Reject known special-purpose ranges.
     if (
         value.startsWith("2001:db8:") ||
         value.startsWith("2001:10:") ||
@@ -62,14 +81,15 @@ function isPublicIPv6(address: string): boolean {
 }
 
 export function isPublicAddress(address: string): boolean {
-    const family = isIP(address);
+    const normalisedAddress = normaliseHostname(address);
+    const family = isIP(normalisedAddress);
 
     if (family === 4) {
-        return isPublicIPv4(address);
+        return isPublicIPv4(normalisedAddress);
     }
 
     if (family === 6) {
-        return isPublicIPv6(address);
+        return isPublicIPv6(normalisedAddress);
     }
 
     return false;
@@ -99,7 +119,7 @@ export function validateHttpUrl(input: string): URL {
         );
     }
 
-    const hostname = url.hostname.toLowerCase();
+    const hostname = normaliseHostname(url.hostname);
 
     if (
         !hostname ||
@@ -124,22 +144,36 @@ export function validateHttpUrl(input: string): URL {
     return url;
 }
 
-export async function assertPublicDestination(
+/**
+ * Resolves a hostname and validates every returned address.
+ *
+ * Returning the validated addresses allows the HTTP collector
+ * to pin its connection to these addresses instead of resolving
+ * the hostname again during the request.
+ */
+export async function resolvePublicDestination(
     url: URL
-): Promise<void> {
-    const hostname = url.hostname;
+): Promise<ResolvedAddress[]> {
+    const hostname = normaliseHostname(url.hostname);
+    const family = isIP(hostname);
 
-    if (isIP(hostname)) {
+    // IP literals do not require DNS resolution.
+    if (family !== 0) {
         if (!isPublicAddress(hostname)) {
             throw new UrlSecurityError(
                 "The destination IP address is not public"
             );
         }
 
-        return;
+        return [
+            {
+                address: hostname,
+                family
+            }
+        ];
     }
 
-    let addresses;
+    let addresses: ResolvedAddress[];
 
     try {
         addresses = await lookup(hostname, {
@@ -162,4 +196,16 @@ export async function assertPublicDestination(
             "The hostname resolves to a restricted address"
         );
     }
+
+    return addresses;
+}
+
+/**
+ * Retained as a simple validation helper for any other code
+ * that only needs to check a destination.
+ */
+export async function assertPublicDestination(
+    url: URL
+): Promise<void> {
+    await resolvePublicDestination(url);
 }

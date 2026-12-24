@@ -1,4 +1,6 @@
+
 import { describe, expect, it } from "vitest";
+
 import { compareContent } from "../../../src/detection/comparison.js";
 
 describe("Content comparison", () => {
@@ -81,6 +83,75 @@ describe("Content comparison", () => {
         expect(result).toEqual({
             added: [],
             removed: ["Old announcement"]
+        });
+    });
+
+    it("isolates a changed section within a large webpage", () => {
+        const previousContent = [
+            "Overview",
+            "WhatToEat is a restaurant discovery application.",
+            "Restaurant discovery",
+            "Explore different restaurants.",
+            "Decision-making experience",
+            "Narrow down your dining options.",
+            "Current status",
+            "The project is in maintenance mode."
+        ].join("\n");
+
+        const currentContent = [
+            "Overview",
+            "WhatToEat is a restaurant discovery application.",
+            "Restaurant discovery",
+            "Explore different restaurants.",
+            "Decision-making experience",
+            "Narrow down your dining options.",
+            "Current status",
+            "The project is ready for its portfolio."
+        ].join("\n");
+
+        const result = compareContent(
+            previousContent,
+            currentContent
+        );
+
+        expect(result).toEqual({
+            added: [
+                "The project is ready for its portfolio."
+            ],
+            removed: [
+                "The project is in maintenance mode."
+            ]
+        });
+    });
+
+    it("detects a new section without reporting unchanged sections", () => {
+        const previousContent = [
+            "Overview",
+            "Project introduction",
+            "Current status",
+            "Maintenance mode"
+        ].join("\n");
+
+        const currentContent = [
+            "Overview",
+            "Project introduction",
+            "New features",
+            "Additional functionality",
+            "Current status",
+            "Maintenance mode"
+        ].join("\n");
+
+        const result = compareContent(
+            previousContent,
+            currentContent
+        );
+
+        expect(result).toEqual({
+            added: [
+                "New features",
+                "Additional functionality"
+            ],
+            removed: []
         });
     });
 });

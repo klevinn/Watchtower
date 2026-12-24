@@ -1,3 +1,4 @@
+
 import { parseDocument } from "htmlparser2";
 import { selectAll } from "css-select";
 import { isTag, isText } from "domhandler";
@@ -22,6 +23,45 @@ const EXCLUDED_TAGS = new Set([
     "style",
     "noscript",
     "template"
+]);
+
+const BLOCK_TAGS = new Set([
+    "address",
+    "article",
+    "aside",
+    "blockquote",
+    "dd",
+    "div",
+    "dl",
+    "dt",
+    "fieldset",
+    "figcaption",
+    "figure",
+    "footer",
+    "form",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "header",
+    "hr",
+    "li",
+    "main",
+    "nav",
+    "ol",
+    "p",
+    "pre",
+    "section",
+    "table",
+    "tbody",
+    "td",
+    "tfoot",
+    "th",
+    "thead",
+    "tr",
+    "ul"
 ]);
 
 export function extractHtmlContent(
@@ -64,11 +104,12 @@ export function extractHtmlContent(
         .join("\n");
 
     return {
-        text: normalizeText(text),
+        text: normaliseText(text),
         selector: normalizedSelector,
         matchedElements: selectedNodes.length
     };
 }
+
 
 function extractNodeText(node: AnyNode): string {
     if (isText(node)) {
@@ -79,23 +120,40 @@ function extractNodeText(node: AnyNode): string {
         return "";
     }
 
+    // Use a marker so actual HTML line breaks survive whitespace normalisation.
+    if (isTag(node) && node.name.toLowerCase() === "br") {
+        return "\u0000";
+    }
+
     if ("children" in node && Array.isArray(node.children)) {
-        return node.children
+        const childText = node.children
             .map(extractNodeText)
-            .filter(Boolean)
-            .join(" ");
+            .join("");
+
+        if (isTag(node) && BLOCK_TAGS.has(node.name.toLowerCase())) {
+            return `\u0000${childText}\u0000`;
+        }
+
+        return childText;
     }
 
     return "";
 }
 
-function normalizeText(value: string): string {
+function normaliseText(value: string): string {
     return value
         .replace(/\u00a0/g, " ")
         .replace(/\r\n?/g, "\n")
-        .replace(/[ \t\f\v]+/g, " ")
+        // Collapse source formatting whitespace, including indentation.
+        .replace(/\s+/g, " ")
+        // Restore deliberate block and <br> boundaries.
+        .replace(/\u0000/g, "\n")
         .split("\n")
-        .map((line) => line.trim())
+        .map((line) =>
+            line
+                .replace(/[ \t]+([,.;:!?])/g, "$1")
+                .trim()
+        )
         .filter(Boolean)
         .join("\n")
         .trim();
