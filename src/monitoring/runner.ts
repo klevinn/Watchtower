@@ -1,14 +1,47 @@
+
 import { and, eq } from "drizzle-orm";
-import { db } from "../database/client.js";
-import { watches } from "../database/schema.js";
-import { logger } from "../config/logger.js";
-import { collectWatch } from "./collection-service.js";
-import { processCollection } from "./snapshot-service.js";
-import { createNotificationService } from "./notification-service.js";
+import type { BetterSQLite3Database } from "drizzle-orm/better-sqlite3";
 import type { Client } from "discord.js";
 
-export function createMonitoringRunner(client: Client) {
-    const notifications = createNotificationService(client);
+import { db } from "../database/client.js";
+import * as schema from "../database/schema.js";
+import { watches } from "../database/schema.js";
+import { logger } from "../config/logger.js";
+import {
+    collectWatch,
+    type CollectionResult
+} from "./collection-service.js";
+import { processCollection } from "./snapshot-service.js";
+import { createNotificationService } from "./notification-service.js";
+
+type RunnerDatabase = BetterSQLite3Database<typeof schema>;
+
+type NotificationService = {
+    deliverPending: () => Promise<{
+        delivered: number;
+        failed: number;
+        waitingForChannel: number;
+        skipped: boolean;
+    }>;
+};
+
+type RunnerOptions = {
+    database?: RunnerDatabase;
+    collect?: typeof collectWatch;
+    process?: typeof processCollection;
+    notifications?: NotificationService;
+};
+
+export function createMonitoringRunner(
+    client: Client,
+    options: RunnerOptions = {}
+) {
+    const database = options.database ?? db;
+    const collect = options.collect ?? collectWatch;
+    const process = options.process ?? processCollection;
+    const notifications = options.notifications
+        ?? createNotificationService(client);
+
     const inFlight = new Set<number>();
 
     async function checkWatch(watchId: number, guildId?: string) {
@@ -19,7 +52,7 @@ export function createMonitoringRunner(client: Client) {
         inFlight.add(watchId);
 
         try {
-            const rows = await db
+            const rows = await database
                 .select()
                 .from(watches)
                 .where(and(
@@ -35,8 +68,8 @@ export function createMonitoringRunner(client: Client) {
                 return { status: "not_found_or_paused" as const };
             }
 
-            const collection = await collectWatch(watch.url, watch.selector);
-            const result = processCollection(watch.id, collection);
+            const collection = await collect(watch.url, watch.selector);
+            const result = process(watch.id, collection);
 
             logger.info(
                 { watchId, result: result.status },
@@ -44,14 +77,28 @@ export function createMonitoringRunner(client: Client) {
             );
 
             if (result.status === "changed") {
-                await notifications.deliverPending();
+                try {
+                    const delivery = await notifications.deliverPending();
+
+                    if (delivery.failed > 0) {
+                        logger.warn(
+                            { watchId, delivery },
+                            "Website check succeeded, but some notifications failed"
+                        );
+                    }
+                } catch (error) {
+                    logger.error(
+                        { error, watchId },
+                        "Website check succeeded, but notification delivery failed"
+                    );
+                }
             }
 
             return result;
         } catch (error) {
             logger.error(
                 { error, watchId },
-                "Website check failed; existing snapshot was retained"
+                "Website check failed"
             );
 
             return {
@@ -64,20 +111,46 @@ export function createMonitoringRunner(client: Client) {
     }
 
     async function checkAllActive(): Promise<void> {
-        const active = await db
+        const active = await database
             .select({ id: watches.id })
             .from(watches)
             .where(eq(watches.status, "active"))
             .orderBy(watches.id);
 
+        let checked = 0;
+        let failed = 0;
+
         for (const watch of active) {
-            await checkWatch(watch.id);
+            const result = await checkWatch(watch.id);
+
+            if (
+                result.status === "failed" ||
+                result.status === "not_found_or_paused"
+            ) {
+                failed += 1;
+            } else if (result.status !== "already_running") {
+                checked += 1;
+            }
         }
 
-        const delivery = await notifications.deliverPending();
+        let delivery;
+
+        try {
+            delivery = await notifications.deliverPending();
+        } catch (error) {
+            logger.error(
+                { error },
+                "Final notification delivery failed after the monitoring cycle"
+            );
+        }
 
         logger.info(
-            { checked: active.length, delivery },
+            {
+                total: active.length,
+                checked,
+                failed,
+                delivery
+            },
             "Scheduled monitoring cycle completed"
         );
     }
