@@ -6,13 +6,18 @@ import {
     type TextBasedChannel
 } from "discord.js";
 import type { BetterSQLite3Database } from "drizzle-orm/better-sqlite3";
+import { z } from "zod";
 
 import { db } from "../database/client.js";
 import * as schema from "../database/schema.js";
 import { notificationOutbox } from "../database/schema.js";
 import { getNotificationChannel } from "./settings-service.js";
 import { logger } from "../config/logger.js";
-import type { TextDiff } from "../detection/types.js";
+
+const textDiffSchema = z.object({
+    added: z.array(z.string()),
+    removed: z.array(z.string())
+});
 
 const MAX_RETRY_DELAY_MS = 60 * 60 * 1000;
 const INITIAL_RETRY_DELAY_MS = 30 * 1000;
@@ -105,7 +110,9 @@ export function createNotificationService(
                         );
                     }
 
-                    const diff = JSON.parse(item.diffJson) as TextDiff;
+                    const diff = textDiffSchema.parse(
+                        JSON.parse(item.diffJson)
+                    );
 
                     const added = diff.added.length
                         ? diff.added.slice(0, 8).map((line) => `+ ${line}`).join("\n")

@@ -343,7 +343,7 @@ export async function resolvePublicDestination(
 
     return addresses.map(({ address, family: addressFamily }) => ({
         address,
-        family: addressFamily as 4 | 6
+        family: addressFamily === 4 ? 4 : 6
     }));
 }
 

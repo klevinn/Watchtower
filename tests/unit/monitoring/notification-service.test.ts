@@ -21,7 +21,13 @@ describe("Notification service", () => {
     let watchService: ReturnType<typeof createWatchService>;
     let settingsService: ReturnType<typeof createSettingsService>;
 
-    async function createPendingNotification(guildId: string) {
+    async function createPendingNotification(
+        guildId: string,
+        diffJson = JSON.stringify({
+            added: ["New announcement"],
+            removed: ["Old announcement"]
+        })
+    ) {
         const watch = await watchService.addWatch(
             guildId,
             `https://example-${guildId}.com`
@@ -38,10 +44,7 @@ describe("Notification service", () => {
             selector: null,
             previousHash: "previous-hash",
             currentHash: "current-hash",
-            diffJson: JSON.stringify({
-                added: ["New announcement"],
-                removed: ["Old announcement"]
-            }),
+            diffJson,
             createdAt: Date.now(),
             attempts: 0,
             nextAttemptAt: Date.now() - 1000,
@@ -194,6 +197,50 @@ describe("Notification service", () => {
 
             expect(secondNotification?.deliveredAt).not.toBeNull();
             expect(secondNotification?.attempts).toBe(0);
+        });
+
+        it("records malformed outbox diff data as a delivery failure", async () => {
+            await createPendingNotification(
+                "guild-1",
+                JSON.stringify({ added: "not-an-array", removed: [] })
+            );
+
+            await settingsService.setNotificationChannel(
+                "guild-1",
+                "channel-1"
+            );
+
+            const send = vi.fn().mockResolvedValue({});
+            const client = {
+                channels: {
+                    fetch: vi.fn().mockResolvedValue(
+                        createMockChannel(send)
+                    )
+                }
+            } as unknown as Client;
+
+            const service = createNotificationService(client, {
+                database: testDatabase.db,
+                getChannel: settingsService.getNotificationChannel
+            });
+
+            const result = await service.deliverPending();
+
+            expect(result).toEqual({
+                delivered: 0,
+                failed: 1,
+                waitingForChannel: 0,
+                skipped: false
+            });
+            expect(send).not.toHaveBeenCalled();
+
+            const rows = await testDatabase.db
+                .select()
+                .from(notificationOutbox);
+
+            expect(rows[0]?.attempts).toBe(1);
+            expect(rows[0]?.deliveredAt).toBeNull();
+            expect(rows[0]?.lastError).toContain("invalid");
         });
     });
 });

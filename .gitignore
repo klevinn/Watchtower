@@ -13,3 +13,6 @@ data/
 *.db
 *.db-shm
 *.db-wal
+
+# Personal interview notes
+docs/interview-preparation.md
