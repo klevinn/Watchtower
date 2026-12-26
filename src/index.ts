@@ -1,12 +1,14 @@
 import {
     EmbedBuilder,
     Events,
-    PermissionFlagsBits
+    PermissionFlagsBits,
+    type Interaction
 } from "discord.js";
 
 import { client } from "./bot/client.js";
 import { env } from "./config/env.js";
 import { logger } from "./config/logger.js";
+import { closeDatabase } from "./database/client.js";
 
 import {
     addWatch,
@@ -27,7 +29,16 @@ import {
 
 let scheduler: ReturnType<typeof startMonitoringScheduler> | undefined;
 
+let shuttingDown = false;
+let shutdownPromise: Promise<void> | undefined;
+
+const activeInteractions = new Set<Promise<void>>();
+
 client.once(Events.ClientReady, (readyClient) => {
+    if (shuttingDown) {
+        return;
+    }
+
     logger.info(
         {
             bot: readyClient.user.tag,
@@ -39,8 +50,12 @@ client.once(Events.ClientReady, (readyClient) => {
     scheduler = startMonitoringScheduler(client);
 });
 
-client.on(Events.InteractionCreate, async (interaction) => {
-    if (!interaction.isChatInputCommand()) return;
+async function handleInteraction(
+    interaction: Interaction
+): Promise<void> {
+    if (!interaction.isChatInputCommand()) {
+        return;
+    }
 
     try {
         if (interaction.commandName === "ping") {
@@ -102,7 +117,10 @@ client.on(Events.InteractionCreate, async (interaction) => {
                     return;
                 }
 
-                const selectedChannel = interaction.options.getChannel("channel", true);
+                const selectedChannel = interaction.options.getChannel(
+                    "channel",
+                    true
+                );
 
                 const channel = await interaction.guild!.channels.fetch(
                     selectedChannel.id
@@ -282,7 +300,9 @@ client.on(Events.InteractionCreate, async (interaction) => {
                     return;
                 }
 
-                if (result.status === "failed") {
+                if (
+                    result.status === "failed"
+                ) {
                     await interaction.editReply(
                         "The check failed. Your previous snapshot was retained, and the error was logged."
                     );
@@ -292,6 +312,13 @@ client.on(Events.InteractionCreate, async (interaction) => {
                 if (result.status === "already_running") {
                     await interaction.editReply(
                         "This watch is already being checked."
+                    );
+                    return;
+                }
+
+                if (result.status === "shutting_down") {
+                    await interaction.editReply(
+                        "Watchtower is shutting down and cannot start another check."
                     );
                     return;
                 }
@@ -326,11 +353,94 @@ client.on(Events.InteractionCreate, async (interaction) => {
             await interaction.reply(response).catch(() => undefined);
         }
     }
+}
+
+client.on(Events.InteractionCreate, (interaction) => {
+    if (shuttingDown) {
+        return;
+    }
+
+    const operation = handleInteraction(interaction);
+
+    activeInteractions.add(operation);
+
+    void operation.then(
+        () => activeInteractions.delete(operation),
+        () => activeInteractions.delete(operation)
+    );
 });
 
 client.on(Events.Error, (error) => {
     logger.error({ error }, "Discord client error");
 });
+
+async function waitForActiveInteractions(): Promise<void> {
+    while (activeInteractions.size > 0) {
+        await Promise.allSettled([...activeInteractions]);
+    }
+}
+
+function shutdown(reason: string): Promise<void> {
+    if (shutdownPromise) {
+        logger.info(
+            { reason },
+            "Shutdown already in progress; waiting for existing shutdown"
+        );
+
+        return shutdownPromise;
+    }
+
+    shuttingDown = true;
+
+    logger.info({ reason }, "Watchtower shutdown started");
+
+    shutdownPromise = (async () => {
+        try {
+            if (scheduler) {
+                await scheduler.stop();
+            }
+        } catch (error) {
+            logger.error(
+                { error },
+                "Failed to stop the monitoring scheduler cleanly"
+            );
+        }
+
+        try {
+            await waitForActiveInteractions();
+        } catch (error) {
+            logger.error(
+                { error },
+                "Failed while waiting for active Discord interactions"
+            );
+        }
+
+        try {
+            client.destroy();
+            logger.info("Discord client destroyed");
+        } catch (error) {
+            logger.error(
+                { error },
+                "Failed to destroy the Discord client"
+            );
+        }
+
+        try {
+            closeDatabase();
+        } catch (error) {
+            logger.error(
+                { error },
+                "Failed to close the database connection"
+            );
+
+            process.exitCode = 1;
+        }
+
+        logger.info("Watchtower shutdown completed");
+    })();
+
+    return shutdownPromise;
+}
 
 async function startBot(): Promise<void> {
     try {
@@ -339,17 +449,16 @@ async function startBot(): Promise<void> {
     } catch (error) {
         logger.fatal({ error }, "Failed to start Watchtower");
         process.exitCode = 1;
+        await shutdown("startup failure");
     }
 }
 
 process.once("SIGINT", () => {
-    scheduler?.stop();
-    client.destroy();
+    void shutdown("SIGINT");
 });
 
 process.once("SIGTERM", () => {
-    scheduler?.stop();
-    client.destroy();
+    void shutdown("SIGTERM");
 });
 
 void startBot();

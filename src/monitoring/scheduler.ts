@@ -27,50 +27,66 @@ export function startMonitoringScheduler(
     let cycleRunning = false;
     let retryRunning = false;
     let stopped = false;
+    let stopPromise: Promise<void> | undefined;
 
-    const runCycle = async (): Promise<void> => {
+    let activeCycle: Promise<void> | undefined;
+    let activeRetry: Promise<void> | undefined;
+
+    const runCycle = (): Promise<void> => {
         if (stopped) {
-            return;
+            return Promise.resolve();
         }
 
         if (cycleRunning) {
             logger.warn(
                 "Skipping scheduled cycle because the previous cycle is still running"
             );
-            return;
+            return activeCycle ?? Promise.resolve();
         }
 
         cycleRunning = true;
 
-        try {
-            await runner.checkAllActive();
-        } catch (error) {
-            logger.error(
-                { error },
-                "Scheduled monitoring cycle failed"
-            );
-        } finally {
-            cycleRunning = false;
-        }
+        const operation = (async () => {
+            try {
+                await runner.checkAllActive();
+            } catch (error) {
+                logger.error(
+                    { error },
+                    "Scheduled monitoring cycle failed"
+                );
+            } finally {
+                cycleRunning = false;
+                activeCycle = undefined;
+            }
+        })();
+
+        activeCycle = operation;
+        return operation;
     };
 
-    const retryNotifications = async (): Promise<void> => {
+    const retryNotifications = (): Promise<void> => {
         if (stopped || retryRunning) {
-            return;
+            return activeRetry ?? Promise.resolve();
         }
 
         retryRunning = true;
 
-        try {
-            await runner.retryNotifications();
-        } catch (error) {
-            logger.error(
-                { error },
-                "Scheduled notification retry failed"
-            );
-        } finally {
-            retryRunning = false;
-        }
+        const operation = (async () => {
+            try {
+                await runner.retryNotifications();
+            } catch (error) {
+                logger.error(
+                    { error },
+                    "Scheduled notification retry failed"
+                );
+            } finally {
+                retryRunning = false;
+                activeRetry = undefined;
+            }
+        })();
+
+        activeRetry = operation;
+        return operation;
     };
 
     const checkTimer = setInterval(
@@ -97,20 +113,33 @@ export function startMonitoringScheduler(
         "Monitoring scheduler started"
     );
 
-    return {
-        checkWatch: runner.checkWatch,
+    function stop(): Promise<void> {
+        if (stopPromise) {
+            return stopPromise;
+        }
 
-        stop(): void {
-            if (stopped) {
-                return;
-            }
+        stopped = true;
 
-            stopped = true;
+        clearInterval(checkTimer);
+        clearInterval(retryTimer);
 
-            clearInterval(checkTimer);
-            clearInterval(retryTimer);
+        logger.info("Monitoring scheduler stopping");
+
+        stopPromise = (async () => {
+            await Promise.all([
+                activeCycle ?? Promise.resolve(),
+                activeRetry ?? Promise.resolve(),
+                runner.stopAndWait()
+            ]);
 
             logger.info("Monitoring scheduler stopped");
-        }
+        })();
+
+        return stopPromise;
+    }
+
+    return {
+        checkWatch: runner.checkWatch,
+        stop
     };
 }

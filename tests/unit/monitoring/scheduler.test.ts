@@ -51,7 +51,8 @@ describe("Monitoring scheduler", () => {
             createRunner: () => ({
                 checkAllActive,
                 retryNotifications,
-                checkWatch
+                checkWatch,
+                stopAndWait: vi.fn().mockResolvedValue(undefined)
             })
         });
     }

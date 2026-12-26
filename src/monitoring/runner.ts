@@ -43,8 +43,27 @@ export function createMonitoringRunner(
         ?? createNotificationService(client);
 
     const inFlight = new Set<number>();
+    const activeOperations = new Set<Promise<unknown>>();
 
-    async function checkWatch(watchId: number, guildId?: string) {
+    let acceptingWork = true;
+
+    function trackOperation<T>(operation: () => Promise<T>): Promise<T> {
+        const promise = Promise.resolve().then(operation);
+
+        activeOperations.add(promise);
+
+        void promise.then(
+            () => activeOperations.delete(promise),
+            () => activeOperations.delete(promise)
+        );
+
+        return promise;
+    }
+
+    async function checkWatchInternal(
+        watchId: number,
+        guildId?: string
+    ) {
         if (inFlight.has(watchId)) {
             return { status: "already_running" as const };
         }
@@ -68,7 +87,11 @@ export function createMonitoringRunner(
                 return { status: "not_found_or_paused" as const };
             }
 
-            const collection = await collect(watch.url, watch.selector);
+            const collection: CollectionResult = await collect(
+                watch.url,
+                watch.selector
+            );
+
             const result = process(watch.id, collection);
 
             logger.info(
@@ -110,73 +133,111 @@ export function createMonitoringRunner(
         }
     }
 
-    async function checkAllActive(): Promise<void> {
-        const active = await database
-            .select({ id: watches.id })
-            .from(watches)
-            .where(eq(watches.status, "active"))
-            .orderBy(watches.id);
-
-        let checked = 0;
-        let failed = 0;
-
-        for (const watch of active) {
-            const result = await checkWatch(watch.id);
-
-            if (
-                result.status === "failed" ||
-                result.status === "not_found_or_paused"
-            ) {
-                failed += 1;
-            } else if (result.status !== "already_running") {
-                checked += 1;
-            }
+    function checkWatch(watchId: number, guildId?: string) {
+        if (!acceptingWork) {
+            return Promise.resolve({
+                status: "shutting_down" as const
+            });
         }
 
-        let delivery;
-
-        try {
-            delivery = await notifications.deliverPending();
-        } catch (error) {
-            logger.error(
-                { error },
-                "Final notification delivery failed after the monitoring cycle"
-            );
-        }
-
-        logger.info(
-            {
-                total: active.length,
-                checked,
-                failed,
-                delivery
-            },
-            "Scheduled monitoring cycle completed"
+        return trackOperation(
+            () => checkWatchInternal(watchId, guildId)
         );
     }
 
-    async function retryNotifications(): Promise<void> {
-        try {
-            const result = await notifications.deliverPending();
-
-            if (
-                result.delivered ||
-                result.failed ||
-                result.waitingForChannel
-            ) {
-                logger.info(result, "Notification queue processed");
-            }
-        } catch (error) {
-            logger.error(
-                { error },
-                "Failed to process the notification queue"
-            );
+    function checkAllActive(): Promise<void> {
+        if (!acceptingWork) {
+            return Promise.resolve();
         }
+
+        return trackOperation(async () => {
+            const active = await database
+                .select({ id: watches.id })
+                .from(watches)
+                .where(eq(watches.status, "active"))
+                .orderBy(watches.id);
+
+            let checked = 0;
+            let failed = 0;
+
+            for (const watch of active) {
+                const result = await checkWatchInternal(watch.id);
+
+                if (
+                    result.status === "failed" ||
+                    result.status === "not_found_or_paused"
+                ) {
+                    failed += 1;
+                } else if (result.status !== "already_running") {
+                    checked += 1;
+                }
+            }
+
+            let delivery;
+
+            try {
+                delivery = await notifications.deliverPending();
+            } catch (error) {
+                logger.error(
+                    { error },
+                    "Final notification delivery failed after the monitoring cycle"
+                );
+            }
+
+            logger.info(
+                {
+                    total: active.length,
+                    checked,
+                    failed,
+                    delivery
+                },
+                "Scheduled monitoring cycle completed"
+            );
+        });
+    }
+
+    function retryNotifications(): Promise<void> {
+        if (!acceptingWork) {
+            return Promise.resolve();
+        }
+
+        return trackOperation(async () => {
+            try {
+                const result = await notifications.deliverPending();
+
+                if (
+                    result.delivered ||
+                    result.failed ||
+                    result.waitingForChannel
+                ) {
+                    logger.info(result, "Notification queue processed");
+                }
+            } catch (error) {
+                logger.error(
+                    { error },
+                    "Failed to process the notification queue"
+                );
+            }
+        });
+    }
+
+    async function stopAndWait(): Promise<void> {
+        if (acceptingWork) {
+            acceptingWork = false;
+            logger.info("Monitoring runner is no longer accepting new work");
+        }
+
+        while (activeOperations.size > 0) {
+            await Promise.allSettled([...activeOperations]);
+        }
+
+        logger.info("All monitoring runner operations have finished");
     }
 
     return {
         checkWatch,
         checkAllActive,
-        retryNotifications
+        retryNotifications,
+        stopAndWait
     };
 }
