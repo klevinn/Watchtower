@@ -5,10 +5,12 @@ import {
     expect,
     it
 } from "vitest";
+import { eq } from "drizzle-orm";
 
 import { createTestDatabase } from "../../helpers/create-test-database.js";
 import { createWatchService } from "../../../src/monitoring/watch-service.js";
 import { createSnapshotService } from "../../../src/monitoring/snapshot-service.js";
+import { notificationOutbox } from "../../../src/database/schema.js";
 
 import type { CollectionResult } from "../../../src/monitoring/collection-service.js";
 
@@ -129,6 +131,62 @@ describe("Snapshot service", () => {
                     "Old announcement"
                 );
             }
+        });
+
+        it("queues a notification transactionally with a changed snapshot", () => {
+            snapshotService.processCollection(
+                watchId,
+                createCollection("Old announcement", 1000)
+            );
+
+            snapshotService.processCollection(
+                watchId,
+                createCollection("New announcement", 2000)
+            );
+
+            const snapshot = snapshotService.getSnapshot(watchId);
+            const queued = testDatabase.db
+                .select()
+                .from(notificationOutbox)
+                .where(eq(notificationOutbox.watchId, watchId))
+                .all();
+
+            expect(snapshot?.content).toBe("New announcement");
+            expect(queued).toHaveLength(1);
+            expect(queued[0]?.watchId).toBe(watchId);
+            expect(queued[0]?.deliveredAt).toBeNull();
+        });
+
+        it("rolls back the snapshot when notification queue insertion fails", () => {
+            snapshotService.processCollection(
+                watchId,
+                createCollection("Old announcement", 1000)
+            );
+
+            testDatabase.db.$client.exec(`
+                CREATE TRIGGER fail_notification_insert
+                BEFORE INSERT ON notification_outbox
+                BEGIN
+                    SELECT RAISE(ABORT, 'forced outbox failure');
+                END;
+            `);
+
+            expect(() =>
+                snapshotService.processCollection(
+                    watchId,
+                    createCollection("New announcement", 2000)
+                )
+            ).toThrow("forced outbox failure");
+
+            expect(
+                snapshotService.getSnapshot(watchId)?.content
+            ).toBe("Old announcement");
+
+            expect(testDatabase.db
+                .select()
+                .from(notificationOutbox)
+                .all()
+            ).toHaveLength(0);
         });
 
         it("updates the stored snapshot after a change", () => {

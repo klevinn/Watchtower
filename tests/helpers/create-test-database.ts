@@ -61,6 +61,14 @@ export function createTestDatabase() {
 
         CREATE INDEX notification_outbox_guild_idx
             ON notification_outbox (guild_id);
+
+        CREATE UNIQUE INDEX watches_guild_url_selector_idx
+            ON watches (guild_id, url, selector)
+            WHERE selector IS NOT NULL;
+
+        CREATE UNIQUE INDEX watches_guild_url_whole_page_idx
+            ON watches (guild_id, url)
+            WHERE selector IS NULL;
     `);
 
     const db = drizzle(sqlite, { schema });

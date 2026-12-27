@@ -36,6 +36,8 @@ Validation does not provide a complete guarantee against every SSRF or DNS rebin
 
 IPv6 policy is deliberately restrictive: it accepts global unicast prefixes and rejects known special-purpose ranges, but global unicast address classification can still change with IANA allocations. This should be reviewed when adding support or accepting more address space.
 
+The IPv6 policy also rejects NAT64 prefixes, the IANA special-purpose 2001::/23 block, mapped-transition addresses, documentation ranges and other non-global ranges. The policy is intentionally conservative rather than attempting to track every future IANA allocation.
+
 The application also cannot validate content after a legal redirect to a third-party host beyond the URL and DNS checks implemented in the collector.
 
 ## Data handling

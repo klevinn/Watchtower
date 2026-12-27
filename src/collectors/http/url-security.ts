@@ -52,6 +52,14 @@ function ipv6Range(address: string, bits: number): IPv6Range {
 // Only these IPv6 ranges are accepted as public destinations.
 // The special-purpose ranges below are deliberately blocked.
 const BLOCKED_IPV6_RANGES: IPv6Range[] = [
+    // IPv4-mapped, transition and transition-proxy ranges are not
+    // accepted as direct public destinations.
+    ipv6Range("64:ff9b::", 96),
+    ipv6Range("64:ff9b:1::", 48),
+
+    // Special-purpose and documentation ranges in the 2001:: /23 block.
+    ipv6Range("2001::", 23),
+
     // IPv6 protocol assignments and special-purpose ranges.
     ipv6Range("2001:db8::", 32),
 

@@ -7,12 +7,18 @@ import { drizzle } from "drizzle-orm/better-sqlite3";
 import { env } from "../config/env.js";
 import { logger } from "../config/logger.js";
 import * as schema from "./schema.js";
+import { deduplicateWatches } from "./watch-deduplication.js";
 
-const databasePath = resolve(env.DATABASE_PATH);
+const inMemoryDatabase = env.DATABASE_PATH === ":memory:";
+const databasePath = inMemoryDatabase
+    ? ":memory:"
+    : resolve(env.DATABASE_PATH);
 
-mkdirSync(dirname(databasePath), {
-    recursive: true
-});
+if (!inMemoryDatabase) {
+    mkdirSync(dirname(databasePath), {
+        recursive: true
+    });
+}
 
 const sqlite = new Database(databasePath);
 
@@ -78,6 +84,18 @@ sqlite.exec(`
 
     CREATE INDEX IF NOT EXISTS notification_outbox_guild_idx
         ON notification_outbox (guild_id);
+`);
+
+deduplicateWatches(sqlite);
+
+sqlite.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS watches_guild_url_selector_idx
+        ON watches (guild_id, url, selector)
+        WHERE selector IS NOT NULL;
+
+    CREATE UNIQUE INDEX IF NOT EXISTS watches_guild_url_whole_page_idx
+        ON watches (guild_id, url)
+        WHERE selector IS NULL;
 `);
 
 export const db = drizzle(sqlite, { schema });

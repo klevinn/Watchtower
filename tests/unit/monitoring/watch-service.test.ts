@@ -9,6 +9,7 @@ import {
 
 import { createWatchService } from "../../../src/monitoring/watch-service.js";
 import { createTestDatabase } from "../../helpers/create-test-database.js";
+import { watches } from "../../../src/database/schema.js";
 
 describe("Watch service", () => {
     let testDatabase: ReturnType<typeof createTestDatabase>;
@@ -134,6 +135,18 @@ describe("Watch service", () => {
             });
         });
 
+        it("rejects URLs longer than 2048 characters", async () => {
+            const result = await service.addWatch(
+                "guild-1",
+                `https://example.com/${"a".repeat(2048)}`
+            );
+
+            expect(result).toEqual({
+                success: false,
+                reason: "invalid_url"
+            });
+        });
+
         it("rejects duplicate URL and selector combinations", async () => {
             await service.addWatch(
                 "guild-1",
@@ -181,6 +194,36 @@ describe("Watch service", () => {
             );
 
             expect(result.success).toBe(true);
+        });
+
+        it("allows concurrent duplicate requests to resolve to one registered watch", async () => {
+            const values = {
+                guildId: "guild-1",
+                url: "https://example.com/",
+                selector: null,
+                status: "active" as const,
+                createdAt: Date.now()
+            };
+
+            const results = await Promise.allSettled([
+                testDatabase.db.insert(watches).values(values).returning(),
+                testDatabase.db.insert(watches).values(values).returning()
+            ]);
+
+            expect(results.filter(
+                (result) => result.status === "fulfilled"
+            )).toHaveLength(1);
+            expect(results.filter(
+                (result) => result.status === "rejected"
+            )).toHaveLength(1);
+            expect(await service.addWatch(
+                "guild-1",
+                "https://example.com"
+            )).toEqual(expect.objectContaining({
+                success: false,
+                reason: "duplicate"
+            }));
+            expect(await service.listWatches("guild-1")).toHaveLength(1);
         });
     });
 

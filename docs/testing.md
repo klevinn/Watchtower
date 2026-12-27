@@ -2,7 +2,7 @@
 
 ## Framework
 
-Watchtower uses Vitest with Node environment tests and setup under `tests/setup.ts`. Unit tests are grouped by source area.
+Watchtower uses Vitest with Node environment tests and setup under `tests/setup.ts`. Tests use isolated in-memory SQLite databases or temporary resource-specific fixtures. The test setup prevents test imports from opening the production database.
 
 ## Coverage areas
 
@@ -24,6 +24,7 @@ Tests use temporary SQLite databases where persistence matters and dependency in
 
 ```powershell
 npm.cmd test
+npm.cmd run test:coverage
 npm.cmd run test:typecheck
 npm.cmd run typecheck
 npm.cmd run build

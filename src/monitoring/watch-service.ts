@@ -27,6 +27,15 @@ export type WatchStatusResult =
     | { success: true; status: "active" | "paused" }
     | { success: false; reason: "not_found" | "already_in_status" };
 
+const MAX_URL_LENGTH = 2048;
+
+function isUniqueConstraintError(error: unknown): boolean {
+    return typeof error === "object"
+        && error !== null
+        && "code" in error
+        && error.code === "SQLITE_CONSTRAINT_UNIQUE";
+}
+
 function validateUrl(input: string): URL | null {
     try {
         return validateHttpUrl(input);
@@ -43,7 +52,7 @@ export function createWatchService(database: WatchDatabase) {
     ): Promise<AddWatchResult> {
         const parsedUrl = validateUrl(rawUrl);
 
-        if (!parsedUrl) {
+        if (!parsedUrl || parsedUrl.toString().length > MAX_URL_LENGTH) {
             return { success: false, reason: "invalid_url" };
         }
 
@@ -90,7 +99,6 @@ export function createWatchService(database: WatchDatabase) {
                 {
                     watchId: inserted.id,
                     guildId,
-                    url,
                     hasSelector: selector !== null
                 },
                 "Website registered"
@@ -102,8 +110,15 @@ export function createWatchService(database: WatchDatabase) {
                 url
             };
         } catch (error) {
+            if (isUniqueConstraintError(error)) {
+                return {
+                    success: false,
+                    reason: "duplicate"
+                };
+            }
+
             logger.error(
-                { error, guildId, url },
+                { error, guildId, watchUrlLength: url.length },
                 "Failed to register website"
             );
 

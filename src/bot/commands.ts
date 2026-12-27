@@ -45,6 +45,7 @@ export const commands = [
                     option
                         .setName("url")
                         .setDescription("The website URL to monitor")
+                        .setMaxLength(2048)
                         .setRequired(true)
                 )
                 .addStringOption((option) =>
