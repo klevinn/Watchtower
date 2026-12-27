@@ -1,30 +1,30 @@
-
 import { REST, Routes } from "discord.js";
+
 import { commands } from "./bot/commands.js";
-import { env } from "./config/env.js";
+import { env, getDeploymentEnv } from "./config/env.js";
 import { logger } from "./config/logger.js";
 
-const rest = new REST({ version: "10" }).setToken(env.BOT_TOKEN);
-
 async function deployCommands(): Promise<void> {
-    try {
-        logger.info("Deploying Watchtower slash commands...");
+    const { CLIENT_ID, GUILD_ID } = getDeploymentEnv();
 
-        await rest.put(
-            Routes.applicationGuildCommands(env.CLIENT_ID, env.GUILD_ID),
-            {
-                body: commands.map((command) => command.toJSON())
-            }
-        );
+    const rest = new REST({ version: "10" }).setToken(env.BOT_TOKEN);
 
-        logger.info(
-            { count: commands.length },
-            "Slash commands deployed successfully"
-        );
-    } catch (error) {
-        logger.error({ error }, "Failed to deploy slash commands");
-        process.exitCode = 1;
-    }
+    logger.info("Deploying Watchtower slash commands...");
+
+    await rest.put(
+        Routes.applicationGuildCommands(CLIENT_ID, GUILD_ID),
+        {
+            body: commands.map((command) => command.toJSON())
+        }
+    );
+
+    logger.info(
+        { count: commands.length },
+        "Slash commands deployed successfully"
+    );
 }
 
-void deployCommands();
+void deployCommands().catch((error: unknown) => {
+    logger.fatal({ error }, "Failed to deploy slash commands");
+    process.exitCode = 1;
+});

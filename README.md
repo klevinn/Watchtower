@@ -1,182 +1,232 @@
 # Watchtower
 
-Watchtower is a TypeScript and Discord bot that monitors public webpages for meaningful content changes. It supports whole-page checks and CSS-selector targets, stores snapshots in SQLite, and delivers changes through a persistent notification queue.
+Watchtower is a TypeScript-based Discord bot that monitors public webpages for meaningful content changes and delivers notifications when updates are detected.
 
-## Why it exists
-
-Useful website updates are often missed when manually checking pages or rely on services that do not expose the exact content a user cares about. Watchtower provides a small, self-hosted monitor with per-server Discord configuration and an optional selector for narrowing a check to one part of a page.
+It supports monitoring entire webpages or specific CSS selectors, stores content snapshots in SQLite, and uses a persistent notification queue to manage Discord delivery and retries.
 
 ## Features
 
-- Register, list, pause, resume and remove website watches by slash command
-- Check a watch immediately or monitor it on an hourly schedule
-- Monitor an entire page or a CSS-selected element set
-- Normalise extracted text and detect line-level changes
-- Persist snapshots and a notification outbox in SQLite
-- Retry failed notification deliveries with backoff
-- Block private, loopback and restricted destinations before HTTP collection
-- Isolate in-process notification batches and overlapping watch checks
+- Register, list, pause, resume and remove website watches through Discord slash commands.
+- Monitor entire webpages or specific CSS-selected elements.
+- Perform manual checks or run scheduled hourly monitoring.
+- Extract and normalise HTML content before comparison.
+- Detect changes using SHA-256 hashing and line-level diffs.
+- Store snapshots and pending notifications in SQLite.
+- Retry failed notification deliveries with backoff.
+- Validate URLs and block private or restricted network destinations.
+- Prevent overlapping checks for the same watch.
+- Handle graceful shutdown and wait for active operations.
 
-## Technology stack
+## Technology Stack
 
-- TypeScript and Node.js
-- Discord.js
-- Undici for HTTP requests
-- htmlparser2, css-select and domutils for HTML parsing
-- Drizzle ORM and better-sqlite3
-- Zod and Pino
-- Vitest
+| Area | Technology |
+| --- | --- |
+| Runtime | Node.js 24+ |
+| Language | TypeScript |
+| Discord integration | Discord.js |
+| HTTP collection | Undici |
+| HTML parsing | htmlparser2, css-select, domutils |
+| Database | SQLite, better-sqlite3 |
+| ORM | Drizzle ORM |
+| Configuration validation | Zod |
+| Logging | Pino |
+| Testing | Vitest |
+| CI | GitHub Actions |
 
 ## Architecture
 
-```mermaid
-flowchart LR
-    Discord[Discord slash commands] --> Bot[Bot interaction handlers]
-    Bot --> Watches[Watch and settings services]
-    Watches --> DB[(SQLite)]
+Watchtower is organised into modules with separate responsibilities:
 
-    Scheduler[Hourly scheduler] --> Runner[Monitoring runner]
-    Runner --> Collector[HTTP and HTML collection]
-    Collector --> Detection[Normalisation and change detection]
-    Detection --> Snapshot[Snapshot and outbox transaction]
-    Snapshot --> DB
+- `bot/` handles Discord interactions and command definitions.
+- `collectors/` handles HTTP requests and HTML extraction.
+- `config/` validates environment configuration and initialises logging.
+- `database/` manages SQLite and the database schema.
+- `detection/` handles normalisation, hashing and content comparison.
+- `monitoring/` coordinates watches, snapshots, scheduling and notifications.
 
-    Runner --> Outbox[Notification outbox]
-    Outbox --> DiscordChannel[Configured Discord channel]
-```
+### Monitoring workflow
 
-The repository separates Discord integration, monitoring orchestration, collection, detection and persistence:
+1. A server registers a public URL and an optional CSS selector.
+2. The first successful check creates a baseline snapshot.
+3. Later checks extract and compare the latest content against the stored snapshot.
+4. When a change is detected, the snapshot and notification record are stored in SQLite.
+5. The notification service attempts to deliver the change to the configured Discord channel.
+6. Failed deliveries remain in the queue and are retried with backoff.
 
-- `src/bot/` defines the Discord client and command interactions.
-- `src/collectors/` performs HTTP retrieval and HTML extraction.
-- `src/detection/` normalises text, hashes content and calculates diffs.
-- `src/monitoring/` coordinates watches, scheduled runs, snapshots and notification delivery.
-- `src/database/` owns the SQLite connection and schema.
-- `tests/unit/` contains focused Vitest coverage for each area.
+Watchtower compares extracted text rather than raw HTML, so formatting-only changes do not necessarily trigger notifications.
 
-## Monitoring workflow
+For a more detailed explanation, see [Architecture](docs/architecture.md).
 
-1. A server registers a URL and optional CSS selector.
-2. The first check extracts and normalises visible text and creates a snapshot without sending a notification.
-3. Later checks compare the normalised content hash with the stored snapshot.
-4. When content changes, snapshot and outbox updates are committed in one SQLite transaction.
-5. The runner requests notification delivery immediately and after scheduled retry intervals.
-
-### Change detection
-
-HTML is parsed and text nodes are extracted. Script, style, template and noscript content is excluded. Block elements and `<br>` elements create line boundaries. Whitespace and line endings are then normalised before SHA-256 hashing. A line diff is used to build the Discord embed.
-
-The system compares text, not raw HTML, so formatting-only or source-level differences do not necessarily become visible changes.
-
-### Notification delivery
-
-Notifications are persisted in `notification_outbox` before delivery. A batch skips work while another delivery batch is running, and individual failures are recorded with retry timing and exponential backoff from 30 seconds up to one hour. This makes temporary delivery failures recoverable after restarts.
-
-There is no database-side delivery claim across multiple application processes. Running more than one Watchtower process may allow duplicate delivery and concurrent batch processing.
-
-## Discord commands
+## Discord Commands
 
 | Command | Purpose |
 | --- | --- |
 | `/ping` | Check bot responsiveness |
-| `/about` | Show a project summary |
+| `/about` | Display project information |
 | `/help` | List available commands |
-| `/notifications set` | Configure a notification channel |
+| `/notifications set` | Configure the notification channel |
 | `/notifications show` | Show the configured notification channel |
-| `/watch add` | Register a URL with an optional CSS selector |
+| `/watch add` | Register a website and optional selector |
 | `/watch list` | List registered watches |
 | `/watch check` | Check a watch immediately |
-| `/watch pause` | Pause a watch |
-| `/watch resume` | Resume a watch |
+| `/watch pause` | Pause monitoring |
+| `/watch resume` | Resume monitoring |
 | `/watch remove` | Remove a watch |
 
-## Setup
+## Getting Started
 
-Requirements:
+### Requirements
 
 - Node.js 24 or newer
+- npm
 - A Discord application and bot
-- A Discord server used for guild-level command deployment
+- A Discord server for testing
+
+### Installation
+
+Clone the repository and install dependencies:
 
 ```powershell
-npm.cmd install
+npm.cmd ci
+```
+
+Create your local environment file:
+
+```powershell
 Copy-Item .env.example .env
-npm.cmd run deploy:commands
-npm.cmd run dev
 ```
 
-For a production-style build:
-
-```powershell
-npm.cmd run build
-npm.cmd start
-```
-
-## Configuration
-
-Copy `.env.example` to `.env` and set:
+Configure the required values in `.env`.
 
 | Variable | Required | Purpose |
 | --- | --- | --- |
 | `BOT_TOKEN` | Yes | Discord bot token |
-| `CLIENT_ID` | Yes | Discord application ID |
-| `GUILD_ID` | Yes | Guild used for slash-command deployment |
-| `NODE_ENV` | No | `development`, `production` or `test`; defaults to `development` |
-| `DATABASE_PATH` | No | SQLite path; defaults to `data/watchtower.db` |
+| `CLIENT_ID` | Command deployment only | Discord application ID |
+| `GUILD_ID` | Command deployment only | Test server ID |
+| `NODE_ENV` | No | Runtime environment; defaults to `development` |
+| `DATABASE_PATH` | No | SQLite database path; defaults to `data/watchtower.db` |
 
-Keep `.env` out of source control. The repository ignores `.env` and environment-specific variants.
+The bot only requires `BOT_TOKEN` to start. `CLIENT_ID` and `GUILD_ID` are additionally required when deploying slash commands.
 
-## Database
-
-SQLite is the sole data store. The database connection enables WAL mode and foreign keys, then creates the required tables and indexes automatically.
-
-The main tables are:
-
-- `watches`: registered URLs, selectors and active/paused status
-- `snapshots`: latest content and hash for each watch
-- `guild_settings`: Discord notification channel per server
-- `notification_outbox`: queued and retried change notifications
-
-The database is local to the application process and is not a distributed queue or database service.
-
-## Security considerations
-
-Before a direct HTTP request, Watchtower validates the URL protocol and credentials, then resolves the hostname and rejects restricted destination addresses. Redirect targets are validated and resolved again before each request. The HTTP collector also:
-
-- Pins validated addresses for the connection
-- Uses a request timeout
-- Blocks redirects beyond the configured limit
-- Limits response size
-- Requires an HTML or XHTML content type
-
-These controls reduce SSRF risk, but they do not guarantee protection against every network or DNS edge case. The implementation also blocks private and reserved IPv4 ranges and accepts only global unicast IPv6 addresses.
-
-Do not expose Discord tokens or server identifiers in source control or documentation.
-
-## Testing
+### Deploy Slash Commands
 
 ```powershell
-npm.cmd test
-npm.cmd run test:typecheck
-npm.cmd run typecheck
+npm.cmd run deploy:commands
+```
+
+### Start Development
+
+```powershell
+npm.cmd run dev
+```
+
+### Production-style Local Run
+
+Build the application:
+
+```powershell
 npm.cmd run build
 ```
 
-Tests cover collection, HTML extraction, URL validation, change detection, snapshots, watches, settings, notifications, runner orchestration and scheduler concurrency.
+Start the compiled application:
 
-## Current limitations
+```powershell
+npm.cmd start
+```
 
-- HTTP collection does not execute JavaScript or support browser-only pages
-- Authenticated pages and dynamic interactions are not supported
-- The scheduler runs hourly by default and is in-process
-- SQLite is not suitable as a distributed monitoring queue
-- Notification delivery has no durable cross-process duplicate-send claim
-- Automatic schema setup is not a migration framework
-- The scheduler checks watches sequentially
+The compiled JavaScript is written to `dist/`.
 
-## Further documentation
+## Database
+
+Watchtower uses SQLite to persist its application state.
+
+| Table | Purpose |
+| --- | --- |
+| `watches` | Registered URLs, selectors and monitoring status |
+| `snapshots` | Latest extracted content and content hashes |
+| `guild_settings` | Notification channel settings |
+| `notification_outbox` | Pending notifications and retry metadata |
+
+The database path can be configured through `DATABASE_PATH`. Relative paths are resolved from the working directory used to start Watchtower.
+
+The application enables SQLite write-ahead logging, foreign-key enforcement and a busy timeout.
+
+Watchtower currently uses a single-process SQLite architecture. It is not designed for multiple application instances sharing the same database.
+
+See [Deployment and Operations](docs/deployment.md) for storage, backup and recovery guidance.
+
+## Security
+
+Website collection includes several safeguards:
+
+- HTTP and HTTPS URLs only.
+- Rejection of embedded URL credentials.
+- Blocking of private and restricted network destinations.
+- DNS resolution and address validation.
+- DNS-pinned HTTP connections.
+- Redirect destination validation.
+- Request timeouts and response-size limits.
+- HTML and XHTML content-type restrictions.
+
+These controls reduce SSRF exposure but cannot guarantee protection against every network or DNS edge case.
+
+Only monitor pages that you are permitted to access. Watchtower does not attempt to bypass authentication or website access controls.
+
+See [Security Considerations](docs/security.md).
+
+## Testing
+
+Run the automated test suite:
+
+```powershell
+npm.cmd test
+```
+
+Type-check the tests:
+
+```powershell
+npm.cmd run test:typecheck
+```
+
+Type-check the application:
+
+```powershell
+npm.cmd run typecheck
+```
+
+Build the application:
+
+```powershell
+npm.cmd run build
+```
+
+The test suite covers collection, parsing, URL security, content comparison, persistence, notification delivery, monitoring orchestration and scheduling.
+
+See [Testing Strategy](docs/testing.md).
+
+## Current Limitations
+
+- JavaScript-rendered pages are not supported.
+- Authenticated pages and interactive workflows are not supported.
+- Monitoring runs through an in-process scheduler.
+- The default monitoring interval is hourly.
+- Watches are checked sequentially.
+- SQLite is intended for a single running application instance.
+- Notification delivery does not use a distributed delivery lease.
+- A crash between a successful Discord send and the database update may result in a duplicate notification after restart.
+- Database initialisation uses automatic table creation rather than a versioned migration framework.
+
+These limitations define the current scope of the project and are documented rather than hidden.
+
+## Project Status
+
+Watchtower is a personal-use monitoring bot and a demonstration of TypeScript application architecture, automated testing, persistence, security controls and Discord integration.
+
+It is currently intended to run locally. Hosting-provider configuration and multi-instance operation are outside the current scope.
+
+## Documentation
 
 - [Architecture](docs/architecture.md)
-- [Security considerations](docs/security.md)
-- [Testing strategy](docs/testing.md)
-
+- [Security Considerations](docs/security.md)
+- [Testing Strategy](docs/testing.md)
+- [Deployment and Operations](docs/deployment.md)
